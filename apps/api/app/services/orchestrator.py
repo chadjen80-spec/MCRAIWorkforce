@@ -525,17 +525,20 @@ EDITABLE_TEXT_TYPES = ("text/plain", "text/markdown", "application/x-subrip")
 def refresh_caption_claims(session: Session, art: Artifact) -> None:
     """Recompute the unsupported-claim warnings from the caption files as they are now stored,
     so QA judges the current text rather than what the model first wrote."""
+    from app.agents.base import business_context_for
     from app.agents.content import find_unsupported_claims
 
     task = session.get(Task, art.task_id)
     org = session.get(Organization, art.organization_id)
     if task is None or org is None:
         return
+    job = session.get(Job, task.job_id)
+    project = session.get(Project, job.project_id) if job is not None else None
     storage = get_storage()
     caps = sorted(session.scalars(select(Artifact).where(Artifact.task_id == task.id, Artifact.kind == "caption")),
                   key=lambda a: a.filename)
     texts = [storage.read_bytes(c.storage_key).decode("utf-8", "replace") for c in caps]
-    flags = [] if any(c.is_demo for c in caps) else find_unsupported_claims(texts, org.business_context or "")
+    flags = [] if any(c.is_demo for c in caps) else find_unsupported_claims(texts, business_context_for(org, project))
     task.result = {**(task.result or {}), "claim_flags": flags}
 
 

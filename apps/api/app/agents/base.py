@@ -30,6 +30,13 @@ def has_thai(text: str) -> bool:
     return bool(THAI.search(text))
 
 
+def business_context_for(org: Organization, project: Project | None) -> str:
+    """Verified facts for a job: the project's own `brand_guidelines.business_context` when set
+    (a project for a different product), otherwise the organization's."""
+    own = ((project.brand_guidelines or {}).get("business_context") if project is not None else None) or ""
+    return (str(own) or org.business_context or "").strip()
+
+
 @dataclass
 class DependencyOutput:
     key: str
@@ -85,7 +92,7 @@ class AgentContext:
 
     @property
     def business_context(self) -> str:
-        return (self.org.business_context or "").strip()
+        return business_context_for(self.org, self.project)
 
     # -- liveness / cancellation ------------------------------------------------
     def heartbeat(self) -> None:
