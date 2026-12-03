@@ -19,6 +19,7 @@ from app.config import get_settings
 from app.errors import AppError
 from app.logging_config import configure_logging
 from app.meetings import api as meetings_api
+from app.meetings import assistant as meetings_assistant
 from app.qtc import api as qtc_api
 from app.qtc import assistant_api as qtc_assistant_api
 from app.qtc import billing_api as qtc_billing_api
@@ -93,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(qtc_dashboard.router)
     # AI team meetings: on unless AI_MEETINGS_ENABLED=false (then every route answers 404 FEATURE_DISABLED).
     app.include_router(meetings_api.router)
+    app.include_router(meetings_assistant.router)  # Mira: answers intent null when the feature is off
     # MCR Smart Café: always mounted, but every route answers 404 FEATURE_DISABLED unless CAFE_ENABLED is true.
     app.include_router(cafe_api.router)
     app.include_router(cafe_assistant.router)

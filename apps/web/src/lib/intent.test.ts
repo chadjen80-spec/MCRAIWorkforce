@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { POSTER_WORDS, cafePageFor, confirmAction, decide, posterIntent, qtcPageFor } from "./intent";
+import { POSTER_WORDS, cafePageFor, confirmAction, decide, posterIntent, qtcPageFor, teamPageFor } from "./intent";
 
 describe("decide: confirming a spoken command", () => {
   it("understands Thai yes / no / design", () => {
@@ -186,6 +186,19 @@ describe("cafePageFor: saying a Smart Café page name opens that page", () => {
     for (const text of ["ออเดอร์", "orders", "ใบสั่งขาย"]) {
       expect(cafePageFor(text), text).toBeNull();
       expect(qtcPageFor(text)?.path, text).toBe("/qtc/orders");
+    }
+  });
+});
+
+describe("teamPageFor: saying the AI team's name opens the team page", () => {
+  it.each(["ทีม AI", "เปิดหน้าทีม AI", "ไปที่ทีมเอไอหน่อยค่ะ", "การประชุม", "AI team", "open the AI team", "meetings"])("%s -> /team", (text) => {
+    expect(teamPageFor(text)).toBe("/team");
+  });
+
+  it("leaves meeting commands to the AI-team assistant and other pages alone", () => {
+    for (const text of ["ให้ทีม AI ประชุมเรื่องโปรโมชันปีใหม่", "ประชุมถึงไหนแล้ว", "สรุปการประชุมล่าสุด", "หยุดประชุม", "ทีม AI มีใครบ้าง",
+      "AI team, hold a meeting about pricing", "ใบเสนอราคา", "ร้านเกม"]) {
+      expect(teamPageFor(text), text).toBeNull();
     }
   });
 });

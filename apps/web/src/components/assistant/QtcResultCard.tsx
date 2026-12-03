@@ -39,13 +39,15 @@ export function QtcResultCard({
   const { t } = useI18n();
   const { data } = answer;
   const items = (data.items ?? []).slice(0, 8);
+  // AI-team answers (lib/meetingAssistant) share this card; their label is the team page's name.
+  const label = answer.source === "meeting" ? t("nav.team") : t("qtcMira.label");
   return (
     <section
-      aria-label={t("qtcMira.label")}
+      aria-label={label}
       className={cx("rounded-2xl border p-3 sm:p-4", waiting ? "border-warn/50 bg-warn/10" : "border-line bg-panel")}
     >
       <p className={cx("text-sm font-semibold", waiting ? "text-warn" : "text-brand")}>
-        {waiting ? t("qtcMira.confirmLabel") : t("qtcMira.label")}
+        {waiting ? t("qtcMira.confirmLabel") : label}
       </p>
       <p className="mt-1 whitespace-pre-wrap text-base leading-relaxed text-ink">{answer.reply}</p>
 

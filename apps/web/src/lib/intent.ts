@@ -108,6 +108,20 @@ function pageFor<T>(text: string, pages: { page: T; create?: T; words: string[] 
   return null;
 }
 
+// Saying the AI team's name on its own ("ทีม AI", "AI team", "การประชุม") opens the team and meetings page.
+// Commands about meetings ("ให้ทีม AI ประชุมเรื่อง …", "ประชุมถึงไหนแล้ว") are not page names: they go to the AI-team assistant.
+const TEAM_PAGES: { page: string; words: string[] }[] = [
+  {
+    page: "/team",
+    words: ["ทีมai", "ทีมเอไอ", "ทีมเอเจนต์", "เอเจนต์ai", "aiเอเจนต์", "การประชุมทีม", "การประชุม", "ห้องประชุม", "aiteam", "aiteams",
+      "aiagents", "teammeetings", "meetings"],
+  },
+];
+
+export function teamPageFor(text: string): string | null {
+  return pageFor(text, TEAM_PAGES);
+}
+
 // Saying an MCR Smart Café page name opens that page (Mira checks this only when the café menu is switched on).
 // Words that Sales & Finance also uses ("ออเดอร์", "orders", "ตั้งค่า") need the café in them, and the Sales & Finance
 // check runs first. Actions ("สั่งอาหาร", "เปิด Steam") are not page names: they go to the café assistant.

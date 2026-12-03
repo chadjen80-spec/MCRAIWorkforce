@@ -50,10 +50,11 @@ import type {
   Session,
   Task,
 } from "@/lib/types";
-import { POSTER_WORDS, cafePageFor, confirmAction, posterIntent, qtcPageFor, type CafePage } from "@/lib/intent";
+import { POSTER_WORDS, cafePageFor, confirmAction, posterIntent, qtcPageFor, teamPageFor, type CafePage } from "@/lib/intent";
 import { askQtc, confirmQtc, qtcDecision, type QtcAnswer } from "@/lib/qtcAssistant";
 import { CAFE_NAV_ENABLED, formatBaht } from "@/lib/cafe";
 import { askCafe, confirmCafe } from "@/lib/cafeAssistant";
+import { askMeeting, confirmMeeting } from "@/lib/meetingAssistant";
 import { useApi } from "@/lib/useApi";
 import { VoiceError, canListen, listenOnce, speak } from "@/lib/voice";
 import { isFirstRun, workflowById, type Workflow, type WorkflowId } from "@/lib/workflows";
@@ -296,7 +297,9 @@ export default function AssistantPage() {
       const done =
         item.answer.source === "cafe"
           ? await confirmCafe(item.answer.confirm, locale, item.key)
-          : await confirmQtc(item.answer.confirm, locale, item.key);
+          : item.answer.source === "meeting"
+            ? await confirmMeeting(item.answer.confirm, locale, item.key)
+            : await confirmQtc(item.answer.confirm, locale, item.key);
       setQtc({ answer: done, waiting: false, key: item.key });
       await say(done.reply, signal);
     } catch (err) {
@@ -343,6 +346,15 @@ export default function AssistantPage() {
       if (!signal.aborted) router.push(page.path);
       return;
     }
+    // "ทีม AI" / "AI team" on its own opens the AI team and its meetings.
+    const teamPage = teamPageFor(text);
+    if (teamPage) {
+      setPending(null);
+      setQtc(null);
+      await say(t("assistant.openTeamPage"), signal);
+      if (!signal.aborted) router.push(teamPage);
+      return;
+    }
     // A Smart Café page name ("ร้านเกม", "เครื่องลูก", "cafe devices") opens that page when the café menu is on.
     const cafePage = CAFE_NAV_ENABLED ? cafePageFor(text) : null;
     if (cafePage) {
@@ -369,6 +381,10 @@ export default function AssistantPage() {
       return;
     }
     if (cafe) return handleQtc(cafe, signal);
+    // AI-team commands: start a meeting, how it is going, the minutes, stop it, who is on the team.
+    const meeting = await askMeeting(text, locale, signal);
+    if (signal.aborted) return;
+    if (meeting) return handleQtc(meeting, signal);
     const answer = await askQtc(text, locale, signal);
     if (signal.aborted) return;
     if (answer) return handleQtc(answer, signal);

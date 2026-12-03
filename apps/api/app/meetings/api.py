@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -438,7 +438,8 @@ def list_meetings(limit: int = Query(default=20, ge=1, le=100), offset: int = Qu
 
 
 @router.post("/meetings", response_model=MeetingOut, status_code=202, summary="Start a meeting")
-def start_meeting(body: MeetingIn, principal: Principal = Depends(person), session: Session = Depends(get_db)):
+def start_meeting(body: MeetingIn, principal: Principal = Depends(person), session: Session = Depends(get_db),
+                  idempotency_key: str | None = Header(default=None, max_length=128)):
     s = get_settings()
     org = principal.organization
     rate_limited(f"meetings:{org.id}", 10)
@@ -475,7 +476,8 @@ def start_meeting(body: MeetingIn, principal: Principal = Depends(person), sessi
     session.flush()
     orchestrator.audit(session, org.id, "meeting.created", principal.actor,
                        detail={"meeting_id": str(m.id), "team_id": str(team.id), "attendees": [a["name"] for a in attendees],
-                               "max_rounds": m.max_rounds, "max_tokens": m.max_tokens, "budget_usd": str(budget)})
+                               "max_rounds": m.max_rounds, "max_tokens": m.max_tokens, "budget_usd": str(budget),
+                               **({"idempotency_key": idempotency_key} if idempotency_key else {})})
     session.commit()
     engine.send_meeting(m.id)
     session.refresh(m)

@@ -9,18 +9,29 @@ import { decide } from "@/lib/intent";
 
 export type CafeIntent = "launch_app" | "get_remaining_time" | "request_staff" | "order_food" | "top_up_time" | "print_document";
 
+export type MeetingIntent = "start_meeting" | "meeting_status" | "meeting_minutes" | "stop_meeting" | "list_teams" | "create_starter_team";
+
 export type QtcIntent = "create_quotation" | "pending_quotations" | "unpaid_customers" | "receivables_summary" | "collection_drafts";
 
 export interface QtcConfirm {
-  // "launch_app" / "request_staff" / "order_food" come from the café assistant (lib/cafeAssistant), which shares this card and flow.
-  action: "create_quotation" | "draft_reminders" | "launch_app" | "request_staff" | "order_food";
+  // "launch_app" / "request_staff" / "order_food" come from the café assistant (lib/cafeAssistant), which shares this card and flow;
+  // "start_meeting" / "stop_meeting" / "create_starter_team" from the AI-team assistant (lib/meetingAssistant).
+  action:
+    | "create_quotation"
+    | "draft_reminders"
+    | "launch_app"
+    | "request_staff"
+    | "order_food"
+    | "start_meeting"
+    | "stop_meeting"
+    | "create_starter_team";
   payload: Record<string, unknown>;
 }
 
 export interface QtcAnswer {
-  intent: QtcIntent | CafeIntent | null;
-  /** "cafe" when the MCR Smart Café assistant answered; its confirm goes to /v1/cafe/assistant/confirm. */
-  source?: "qtc" | "cafe";
+  intent: QtcIntent | CafeIntent | MeetingIntent | null;
+  /** Which assistant answered, so a yes goes back to it: "cafe" → /v1/cafe/…, "meeting" → /v1/ai-team/…, else /v1/qtc/…. */
+  source?: "qtc" | "cafe" | "meeting";
   agent: string | null;
   reply: string;
   data: {
