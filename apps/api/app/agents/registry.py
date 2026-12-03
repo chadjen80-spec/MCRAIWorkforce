@@ -19,7 +19,7 @@ from app.agents import content, document, image, planner, qa, video
 @dataclass(frozen=True)
 class AgentSpec:
     name: str
-    family: Literal["creative", "qtc"]
+    family: Literal["creative", "qtc", "meeting"]
     description: str
     runner: Callable[..., Any] | None  # creative: run(ctx) -> dict; qtc agents are classes, see app.qtc.agents
     queue: str | None = None  # Celery queue for creative agents
@@ -52,6 +52,16 @@ for _name, _module, _desc in (
     ("qa", qa, "Checks every deliverable before release"),
 ):
     register(AgentSpec(name=_name, family="creative", description=_desc, runner=_module.run, queue=_name))
+
+
+# AI team meetings (app.meetings): user-defined team members talk in turns and a facilitator moderates. They run
+# inside one meeting (Celery task mcr.run_meeting), not as job tasks, and never create records on their own:
+# action items become jobs only when a person confirms.
+register(AgentSpec(name="meeting_member", family="meeting", description="A user-defined AI team member speaking in a meeting",
+                   runner=None))
+register(AgentSpec(name="meeting_facilitator", family="meeting",
+                   description="Moderates AI team meetings, keeps them on the agenda, decides when to conclude, writes minutes",
+                   runner=None))
 
 
 def creative_runners() -> dict[str, Callable[..., dict[str, Any]]]:

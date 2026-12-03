@@ -83,6 +83,15 @@ class Settings(BaseSettings):
     cafe_command_ttl_seconds: int = 60
     cafe_launch_wait_seconds: float = 8
     cafe_enrollment_code_minutes: int = 15
+    # --- AI team meetings (app.meetings) ------------------------------------------
+    # On by default; false hides the feature (every /v1/ai-team route answers 404 FEATURE_DISABLED).
+    ai_meetings_enabled: bool = True
+    meeting_default_budget_usd: Decimal = Decimal("0.50")
+    meeting_max_budget_usd: Decimal = Decimal("5")
+    meeting_default_max_tokens: int = 60000
+    meeting_max_tokens_limit: int = 300000
+    meeting_max_rounds_limit: int = 6
+    meeting_max_active_per_org: int = 3
     default_job_budget_usd: Decimal = Decimal("5")
     default_monthly_budget_usd: Decimal = Decimal("50")
 

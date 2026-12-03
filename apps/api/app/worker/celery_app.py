@@ -105,6 +105,13 @@ def rerun_qa_task(self, job_id: str, actor: str) -> None:
     rerun_qa_for_job(uuid.UUID(job_id), actor)
 
 
+@celery_app.task(name="mcr.run_meeting", bind=True, max_retries=0)
+def run_meeting_task(self, meeting_id: str) -> None:
+    from app.meetings.engine import run_meeting
+
+    run_meeting(uuid.UUID(meeting_id))
+
+
 @celery_app.task(name="mcr.reap")
 def reap() -> dict:
     from app.db import new_session
@@ -113,6 +120,13 @@ def reap() -> dict:
     session = new_session()
     try:
         stats = reap_expired(session)
+        from app.meetings.engine import reap_meetings
+
+        try:
+            stats.update(reap_meetings(session))
+        except Exception:  # noqa: BLE001 - meetings must never stop the task reaper
+            session.rollback()
+            log.exception("meeting reaper failed")
         if any(stats.values()):
             log.info("reaper recovered tasks", extra={"stats": stats})
         return stats
