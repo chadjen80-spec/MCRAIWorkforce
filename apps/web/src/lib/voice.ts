@@ -18,9 +18,76 @@ interface Recognition {
   onerror: ((e: { error: string }) => void) | null;
   onend: (() => void) | null;
   start(): void;
+  stop?(): void;
   abort(): void;
 }
 type RecognitionCtor = new () => Recognition;
+
+export interface HeldListening {
+  /** Released: stop listening and resolve `result` with what was heard. */
+  stop(): void;
+  /** Cancelled: resolve nothing (rejects with "aborted"). */
+  cancel(): void;
+  result: Promise<string>;
+}
+
+/**
+ * Push-to-talk: listen while a button is held. Keeps listening through pauses; `stop()` on release finishes the
+ * utterance. Rejects with VoiceError like listenOnce.
+ */
+export function listenWhileHeld(lang: string, opts: { onInterim?: (text: string) => void } = {}): HeldListening {
+  const Ctor = recognitionCtor();
+  if (!Ctor) {
+    return { stop: () => {}, cancel: () => {}, result: Promise.reject(new VoiceError("unsupported")) };
+  }
+  const rec = new Ctor();
+  rec.lang = lang;
+  rec.continuous = true;
+  rec.interimResults = true;
+  let finalText = "";
+  let interim = "";
+  let error: VoiceErrorCode | null = null;
+  let cancelled = false;
+  const result = new Promise<string>((resolve, reject) => {
+    rec.onresult = (e) => {
+      interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) finalText += (finalText ? " " : "") + r[0].transcript.trim();
+        else interim += r[0].transcript;
+      }
+      opts.onInterim?.((finalText + " " + interim).trim());
+    };
+    rec.onerror = (e) => {
+      if (error) return;
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") error = "denied";
+      else if (e.error === "audio-capture") error = "no-microphone";
+      else if (e.error === "network") error = "network";
+      else if (e.error === "no-speech") error = "no-speech";
+      else if (e.error === "aborted") error = "aborted";
+      else error = "failed";
+    };
+    rec.onend = () => {
+      const text = (finalText + " " + interim).trim(); // a release can come before the last words turn final
+      if (cancelled) reject(new VoiceError("aborted"));
+      else if (text) resolve(text);
+      else reject(new VoiceError(error ?? "no-speech"));
+    };
+    try {
+      rec.start();
+    } catch {
+      reject(new VoiceError("failed"));
+    }
+  });
+  return {
+    stop: () => (rec.stop ? rec.stop() : rec.abort()),
+    cancel: () => {
+      cancelled = true;
+      rec.abort();
+    },
+    result,
+  };
+}
 
 export type VoiceErrorCode = "unsupported" | "denied" | "no-microphone" | "network" | "no-speech" | "failed" | "aborted";
 

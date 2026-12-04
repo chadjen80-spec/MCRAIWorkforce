@@ -227,7 +227,9 @@ class CafeOrder(Base):
     payment_method: Mapped[str] = mapped_column(String(16), default="counter")  # the only method until a provider is connected
     total: Mapped[Decimal] = mapped_column(Money)
     note: Mapped[str] = mapped_column(String(50), default="")
-    via: Mapped[str] = mapped_column(String(16), default="seat")  # seat | mira | staff
+    # What the customer said they are allergic to. Not empty = the kitchen shows a red ALLERGY bar with this text.
+    allergy: Mapped[str] = mapped_column(String(200), default="")
+    via: Mapped[str] = mapped_column(String(16), default="seat")  # seat | mira | staff | table
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by: Mapped[str] = mapped_column(String(320), default="")
     paid_by: Mapped[str | None] = mapped_column(String(320), nullable=True)
@@ -250,6 +252,91 @@ class CafeOrderLine(Base):
     order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cafe_orders.id", ondelete="CASCADE"), index=True)
     item_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("cafe_menu_items.id", ondelete="SET NULL"), nullable=True)
     name: Mapped[str] = mapped_column(String(128))
-    unit_price: Mapped[Decimal] = mapped_column(Money)
+    unit_price: Mapped[Decimal] = mapped_column(Money)  # base price plus every chosen option's extra price
     quantity: Mapped[int] = mapped_column(Integer)
     line_total: Mapped[Decimal] = mapped_column(Money)
+    # made-to-order: [{"group": "ไข่", "name": "ไข่ดาว", "price": "10.00"}], copied like name and price
+    options: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    note: Mapped[str] = mapped_column(String(120), default="")
+
+
+# ---- made-to-order (module "made_to_order") -------------------------------------------------------------------
+class CafeOptionGroup(Base):
+    """A choice on a dish: meat, egg, size, spice, "without", eat here / take away. Each option may cost extra."""
+
+    __tablename__ = "cafe_option_groups"
+    __table_args__ = (UniqueConstraint("organization_id", "name", name="uq_cafe_option_group_org_name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    multi: Mapped[bool] = mapped_column(default=False)  # True: any number of options; False: at most one
+    required: Mapped[bool] = mapped_column(default=False)  # a single-choice group the customer must answer (or its default)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+
+class CafeOption(Base):
+    __tablename__ = "cafe_options"
+    __table_args__ = (
+        UniqueConstraint("group_id", "name", name="uq_cafe_option_group_name"),
+        CheckConstraint("price_delta >= 0", name="ck_cafe_option_price_delta"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cafe_option_groups.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    aliases: Mapped[list[str]] = mapped_column(JSON, default=list)  # other spoken names
+    # spoken name -> kitchen note, e.g. {"ไข่ดาวไม่สุก": "ไข่ไม่สุก"}; the spoken name also selects this option
+    alias_notes: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    price_delta: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
+    is_default: Mapped[bool] = mapped_column(default=False)  # chosen when the customer says nothing for this group
+    available: Mapped[bool] = mapped_column(default=True)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CafeItemOptionGroup(Base):
+    """Which option groups a menu item offers."""
+
+    __tablename__ = "cafe_item_option_groups"
+    __table_args__ = (UniqueConstraint("item_id", "group_id", name="uq_cafe_item_option_group"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cafe_menu_items.id", ondelete="CASCADE"), index=True)
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cafe_option_groups.id", ondelete="CASCADE"))
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CafeCart(Base):
+    """A table's cart before it is ordered. Lines hold IDs only; prices are worked out from the menu on every read.
+
+    `pending` is a dish Mira is still asking about ("ผัดกะเพรา: เนื้อสัตว์อะไรคะ"), added once the customer answers."""
+
+    __tablename__ = "cafe_carts"
+    __table_args__ = (UniqueConstraint("organization_id", "seat_id", name="uq_cafe_cart_org_seat"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    seat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cafe_seats.id", ondelete="CASCADE"))
+    # [{"id": "<line uuid>", "item_id": "...", "option_ids": [...], "quantity": 1, "note": ""}]
+    lines: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    pending: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    allergy: Mapped[str] = mapped_column(String(200), default="")
+    version: Mapped[int] = mapped_column(Integer, default=0)  # +1 on every change; a confirmation is for one version
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
+
+
+class CafeShopSettings(Base):
+    """Per-shop made-to-order settings: the shop's own fixed PromptPay QR picture (no payment provider is connected)."""
+
+    __tablename__ = "cafe_shop_settings"
+    __table_args__ = (UniqueConstraint("organization_id", name="uq_cafe_shop_settings_org"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"))
+    promptpay_name: Mapped[str] = mapped_column(String(128), default="")
+    promptpay_qr: Mapped[str] = mapped_column(Text, default="")  # data:image/png;base64,... uploaded by the shop
+    updated_by: Mapped[str] = mapped_column(String(320), default="")
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)

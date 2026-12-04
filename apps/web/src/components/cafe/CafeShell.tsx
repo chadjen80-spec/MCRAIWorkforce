@@ -18,6 +18,7 @@ const TABS: { href: string; key: MessageKey }[] = [
   { href: "/cafe/sessions", key: "cafe.tab.sessions" },
   { href: "/cafe/games", key: "cafe.tab.games" },
   { href: "/cafe/orders", key: "cafe.tab.orders" },
+  { href: "/cafe/mto", key: "cafe.tab.mto" },
   { href: "/cafe/printing", key: "cafe.tab.printing" },
   { href: "/cafe/members", key: "cafe.tab.members" },
   { href: "/cafe/reports", key: "cafe.tab.reports" },
@@ -78,6 +79,7 @@ const MODULE_TEXT: Partial<Record<CafeModule, MessageKey>> = {
   printing: "cafe.module.printing",
   members: "cafe.module.members",
   reports: "cafe.module.reports",
+  made_to_order: "cafe.module.made_to_order",
 };
 
 export function ModuleOff({ module }: { module: CafeModule }) {

@@ -4,7 +4,8 @@ from __future__ import annotations
 from app.config import get_settings
 from app.errors import AppError
 
-ALL_MODULES = ("devices", "sessions", "launcher", "assistant", "assist", "orders", "pos", "members", "printing", "reports")
+ALL_MODULES = ("devices", "sessions", "launcher", "assistant", "assist", "orders", "pos", "members", "printing", "reports",
+               "made_to_order")
 
 
 def enabled(module: str) -> bool:

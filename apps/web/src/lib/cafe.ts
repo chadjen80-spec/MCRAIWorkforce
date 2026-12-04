@@ -4,7 +4,7 @@ import { api, newIdempotencyKey } from "@/lib/api";
 
 export const CAFE_NAV_ENABLED = process.env.NEXT_PUBLIC_CAFE_ENABLED === "1" || process.env.NEXT_PUBLIC_CAFE_ENABLED === "true";
 
-export type CafeModule = "devices" | "sessions" | "launcher" | "assistant" | "assist" | "orders" | "pos" | "members" | "printing" | "reports";
+export type CafeModule = "devices" | "sessions" | "launcher" | "assistant" | "assist" | "orders" | "pos" | "members" | "printing" | "reports" | "made_to_order";
 
 export interface CafeFeatures {
   enabled: boolean;

@@ -12,6 +12,8 @@ Rules:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
@@ -76,18 +78,22 @@ class CategoryIn(BaseModel):
     active: bool = True
 
 
-@router.post("/menu/categories", status_code=201)
-def create_category(body: CategoryIn, principal: Principal = Depends(admin), session: Session = Depends(get_db)):
-    cat = CafeMenuCategory(organization_id=principal.organization.id, name=body.name.strip(), sort=body.sort, active=body.active)
+def add_category(session: Session, org_id: uuid.UUID, body: CategoryIn, actor: str) -> dict[str, Any]:
+    cat = CafeMenuCategory(organization_id=org_id, name=body.name.strip(), sort=body.sort, active=body.active)
     session.add(cat)
     try:
         session.flush()
     except IntegrityError as exc:
         session.rollback()
         raise conflict(f"Category {body.name} already exists") from exc
-    service.audit(session, cat.organization_id, "menu_category", cat.id, "menu_category.created", principal.actor, {"name": cat.name})
+    service.audit(session, cat.organization_id, "menu_category", cat.id, "menu_category.created", actor, {"name": cat.name})
     session.commit()
     return {"id": str(cat.id), "name": cat.name, "sort": cat.sort, "active": cat.active}
+
+
+@router.post("/menu/categories", status_code=201)
+def create_category(body: CategoryIn, principal: Principal = Depends(admin), session: Session = Depends(get_db)):
+    return add_category(session, principal.organization.id, body, principal.actor)
 
 
 class CategoryPatch(BaseModel):
@@ -157,9 +163,7 @@ def _check_list_price(price: Decimal, list_price: Decimal | None) -> None:
         raise AppError(422, "VALIDATION_ERROR", "The 'was' price must be higher than the price")
 
 
-@router.post("/menu/items", status_code=201)
-def create_item(body: ItemIn, principal: Principal = Depends(admin), session: Session = Depends(get_db)):
-    org_id = principal.organization.id
+def add_item(session: Session, org_id: uuid.UUID, body: ItemIn, actor: str) -> CafeMenuItem:
     _category(session, org_id, body.category_id)
     price = Decimal(str(body.price))
     list_price = Decimal(str(body.list_price)) if body.list_price is not None else None
@@ -169,9 +173,14 @@ def create_item(body: ItemIn, principal: Principal = Depends(admin), session: Se
                         is_new=body.is_new, available=body.available, sort=body.sort)
     session.add(item)
     session.flush()
-    service.audit(session, org_id, "menu_item", item.id, "menu_item.created", principal.actor, _item_out(item))
+    service.audit(session, org_id, "menu_item", item.id, "menu_item.created", actor, _item_out(item))
     session.commit()
-    return _item_out(item)
+    return item
+
+
+@router.post("/menu/items", status_code=201)
+def create_item(body: ItemIn, principal: Principal = Depends(admin), session: Session = Depends(get_db)):
+    return _item_out(add_item(session, principal.organization.id, body, principal.actor))
 
 
 class ItemPatch(BaseModel):
@@ -226,10 +235,12 @@ def _order_out(session: Session, o: CafeOrder, seat_label: str | None = None) ->
         seat = session.get(CafeSeat, o.seat_id)
         seat_label = seat.label if seat else None
     return {"id": str(o.id), "number": o.number, "seat_label": seat_label, "status": o.status, "payment_status": o.payment_status,
-            "payment_method": o.payment_method, "total": money(o.total), "note": o.note, "via": o.via, "created_by": o.created_by,
+            "payment_method": o.payment_method, "total": money(o.total), "note": o.note, "allergy": o.allergy, "via": o.via,
+            "created_by": o.created_by,
             "created_at": o.created_at.isoformat(), "paid_at": o.paid_at.isoformat() if o.paid_at else None,
             "lines": [{"item_id": str(x.item_id) if x.item_id else None, "name": x.name, "unit_price": money(x.unit_price),
-                       "quantity": x.quantity, "line_total": money(x.line_total)} for x in lines]}
+                       "quantity": x.quantity, "line_total": money(x.line_total), "options": x.options or [], "note": x.note}
+                      for x in lines]}
 
 
 def price_lines(session: Session, org_id: uuid.UUID, lines: list[LineIn]) -> tuple[list[tuple[CafeMenuItem, int, Decimal]], Decimal]:
@@ -258,8 +269,29 @@ def price_lines(session: Session, org_id: uuid.UUID, lines: list[LineIn]) -> tup
     return priced, sum((t for _, _, t in priced), Decimal("0.00"))
 
 
+@dataclass
+class PricedLine:
+    item: CafeMenuItem
+    quantity: int
+    unit_price: Decimal
+    line_total: Decimal
+    options: list[dict[str, Any]] = field(default_factory=list)  # [{"group", "name", "price"}]
+    note: str = ""
+
+
 def place_order(session: Session, seat: CafeSeat, lines: list[LineIn], *, note: str, actor: str, via: str,
                 idempotency_key: str | None) -> CafeOrder:
+    def price() -> tuple[list[PricedLine], Decimal]:
+        priced, total = price_lines(session, seat.organization_id, lines)
+        return [PricedLine(i, q, i.price, t) for i, q, t in priced], total
+
+    return place_priced(session, seat, price, note=note, actor=actor, via=via, idempotency_key=idempotency_key)
+
+
+def place_priced(session: Session, seat: CafeSeat, price: Callable[[], tuple[list[PricedLine], Decimal]], *, note: str, actor: str,
+                 via: str, idempotency_key: str | None, allergy: str = "",
+                 before_commit: Callable[[CafeOrder], None] | None = None) -> CafeOrder:
+    """Write the order, its lines and the audit row in one transaction. `price` reads the menu inside it."""
     org_id = seat.organization_id
     if idempotency_key:
         existing = session.scalar(select(CafeOrder).where(CafeOrder.organization_id == org_id, CafeOrder.idempotency_key == idempotency_key))
@@ -268,19 +300,22 @@ def place_order(session: Session, seat: CafeSeat, lines: list[LineIn], *, note: 
     if seat.status != "active":
         raise OrderError("SEAT_UNAVAILABLE", f"Seat {seat.label} is not in service", details={"seat": seat.label})
     for attempt in range(3):  # the order number is max+1; a concurrent order may take it first
-        priced, total = price_lines(session, org_id, lines)
+        priced, total = price()
         cs = service.active_session(session, seat)
         number = (session.scalar(select(func.max(CafeOrder.number)).where(CafeOrder.organization_id == org_id)) or 0) + 1
         order = CafeOrder(organization_id=org_id, number=number, seat_id=seat.id, session_id=cs.id if cs else None, total=total,
-                          note=note.strip()[:50], via=via, idempotency_key=idempotency_key or None, created_by=actor)
+                          note=note.strip()[:50], allergy=allergy.strip()[:200], via=via, idempotency_key=idempotency_key or None, created_by=actor)
         session.add(order)
         session.flush()
-        for item, qty, line_total in priced:
-            session.add(CafeOrderLine(organization_id=org_id, order_id=order.id, item_id=item.id, name=item.name, unit_price=item.price,
-                                      quantity=qty, line_total=line_total))
+        for p in priced:
+            session.add(CafeOrderLine(organization_id=org_id, order_id=order.id, item_id=p.item.id, name=p.item.name, unit_price=p.unit_price,
+                                      quantity=p.quantity, line_total=p.line_total, options=p.options, note=p.note[:120]))
         service.audit(session, org_id, "order", order.id, "order.placed", actor,
-                      {"number": number, "seat": seat.label, "total": money(total), "via": via,
-                       "lines": [{"item": i.name, "unit_price": money(i.price), "quantity": q} for i, q, _ in priced]})
+                      {"number": number, "seat": seat.label, "total": money(total), "via": via, "allergy": bool(allergy.strip()),
+                       "lines": [{"item": p.item.name, "unit_price": money(p.unit_price), "quantity": p.quantity,
+                                  "options": [o["name"] for o in p.options]} for p in priced]})
+        if before_commit is not None:
+            before_commit(order)  # e.g. empty the table's cart in the same transaction
         try:
             session.commit()
             return order
@@ -338,32 +373,43 @@ class StatusIn(BaseModel):
     status: Literal["preparing", "delivered", "cancelled"]
 
 
+def change_status(session: Session, o: CafeOrder, status: str, actor: str) -> CafeOrder:
+    if o.status == status:
+        return o
+    if status not in NEXT_STATUS.get(o.status, set()):
+        raise OrderError("BAD_TRANSITION", f"Order #{o.number} is {o.status} and cannot become {status}")
+    if status == "cancelled" and o.payment_status == "paid":
+        raise OrderError("ORDER_PAID", f"Order #{o.number} is already paid; refund it at the counter first")
+    before = o.status
+    o.status = status
+    service.audit(session, o.organization_id, "order", o.id, f"order.{status}", actor, {"from": before, "number": o.number})
+    session.commit()
+    return o
+
+
+def record_payment(session: Session, o: CafeOrder, actor: str, method: str | None = None) -> CafeOrder:
+    """Staff took payment. Recorded once, with who, when and how; nothing is charged by the system."""
+    if o.payment_status == "paid":
+        return o
+    if o.status == "cancelled":
+        raise OrderError("ORDER_CANCELLED", f"Order #{o.number} was cancelled")
+    o.payment_status, o.paid_by, o.paid_at = "paid", actor, utcnow()
+    if method:
+        o.payment_method = method
+    service.audit(session, o.organization_id, "order", o.id, "order.paid", actor,
+                  {"number": o.number, "total": money(o.total), "method": o.payment_method})
+    session.commit()
+    return o
+
+
 @router.post("/orders/{order_id}/status")
 def set_status(order_id: uuid.UUID, body: StatusIn, principal: Principal = Depends(staff), session: Session = Depends(get_db)):
     o = _order(session, principal.organization.id, order_id)
-    if o.status == body.status:
-        return _order_out(session, o)
-    if body.status not in NEXT_STATUS.get(o.status, set()):
-        raise OrderError("BAD_TRANSITION", f"Order #{o.number} is {o.status} and cannot become {body.status}")
-    if body.status == "cancelled" and o.payment_status == "paid":
-        raise OrderError("ORDER_PAID", f"Order #{o.number} is already paid; refund it at the counter first")
-    before = o.status
-    o.status = body.status
-    service.audit(session, o.organization_id, "order", o.id, f"order.{body.status}", principal.actor, {"from": before, "number": o.number})
-    session.commit()
-    return _order_out(session, o)
+    return _order_out(session, change_status(session, o, body.status, principal.actor))
 
 
 @router.post("/orders/{order_id}/paid")
 def mark_paid(order_id: uuid.UUID, principal: Principal = Depends(staff), session: Session = Depends(get_db)):
-    """Staff took payment at the counter. Recorded once, with who and when; nothing is charged by the system."""
+    """Staff took payment at the counter."""
     o = _order(session, principal.organization.id, order_id)
-    if o.payment_status == "paid":
-        return _order_out(session, o)
-    if o.status == "cancelled":
-        raise OrderError("ORDER_CANCELLED", f"Order #{o.number} was cancelled")
-    o.payment_status, o.paid_by, o.paid_at = "paid", principal.actor, utcnow()
-    service.audit(session, o.organization_id, "order", o.id, "order.paid", principal.actor,
-                  {"number": o.number, "total": money(o.total), "method": o.payment_method})
-    session.commit()
-    return _order_out(session, o)
+    return _order_out(session, record_payment(session, o, principal.actor))

@@ -14,6 +14,8 @@ from app.api import assets, assistant, jobs, posters, system
 from app.cafe import api as cafe_api
 from app.cafe import assistant as cafe_assistant
 from app.cafe import device_api as cafe_device_api
+from app.cafe import mto as cafe_mto
+from app.cafe import mto_assistant as cafe_mto_assistant
 from app.cafe import orders as cafe_orders
 from app.config import get_settings
 from app.errors import AppError
@@ -101,6 +103,8 @@ def create_app() -> FastAPI:
     app.include_router(cafe_device_api.router)
     app.include_router(cafe_device_api.ws_router)
     app.include_router(cafe_orders.router)
+    app.include_router(cafe_mto.router)
+    app.include_router(cafe_mto_assistant.router)
     return app
 
 
