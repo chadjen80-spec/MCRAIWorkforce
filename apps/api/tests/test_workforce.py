@@ -435,6 +435,24 @@ def test_assistant_speech_uses_cloud_voice_and_records_cost(client, auth, fake_o
     assert client.post("/v1/assistant/speech", json={"text": "hi"}).status_code == 401
 
 
+def test_assistant_speech_provider_error_is_reported_before_audio(client, auth, fake_openai):
+    import httpx
+
+    from app.services import router as hybrid_router
+
+    real = fake_openai.__call__
+
+    def failing(request):
+        if request.url.path.endswith("/audio/speech"):
+            return httpx.Response(400, json={"error": {"message": "bad voice"}})
+        return real(request)
+
+    hybrid_router.TRANSPORTS["openai"] = httpx.MockTransport(failing)
+    resp = client.post("/v1/assistant/speech", json={"text": "hello", "language": "en"}, headers=auth)
+    assert resp.status_code == 502 and resp.json()["error"]["code"] == "PROVIDER_REQUEST_REJECTED"
+    assert client.get("/v1/usage", headers=auth).json()["by_agent"] == []
+
+
 def test_assistant_speech_without_provider_tells_client_to_fall_back(client, auth):
     resp = client.post("/v1/assistant/speech", json={"text": "hello", "language": "en"}, headers=auth)
     assert resp.status_code == 409 and resp.json()["error"]["code"] == "PROVIDER_NOT_CONFIGURED"

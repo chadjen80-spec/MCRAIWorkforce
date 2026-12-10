@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypeVar
@@ -154,15 +155,47 @@ class OpenAIClient:
         raise AgentError("PROVIDER_EMPTY_RESPONSE", "Image provider returned no image data", retryable=True)
 
     # -- text to speech -----------------------------------------------------------
-    def synthesize_speech(self, text: str, *, voice: str | None = None, instructions: str | None = None) -> bytes:
+    def _speech_payload(self, text: str, voice: str | None, instructions: str | None) -> dict:
         payload = {"model": self.cfg.tts_model, "voice": voice or self.cfg.tts_voice, "input": text, "response_format": "mp3"}
         # Style instructions are only understood by the gpt-4o TTS family; older models reject unknown fields.
         if instructions and self.cfg.tts_model.startswith("gpt-4o"):
             payload["instructions"] = instructions
-        resp = self._post("/audio/speech", payload, "text-to-speech")
+        return payload
+
+    def synthesize_speech(self, text: str, *, voice: str | None = None, instructions: str | None = None) -> bytes:
+        resp = self._post("/audio/speech", self._speech_payload(text, voice, instructions), "text-to-speech")
         if not resp.content:
             raise AgentError("PROVIDER_EMPTY_RESPONSE", "TTS provider returned no audio", retryable=True)
         return resp.content
+
+    def stream_speech(self, text: str, *, voice: str | None = None, instructions: str | None = None) -> Iterator[bytes]:
+        """Like synthesize_speech, but yields the MP3 as the provider makes it.
+
+        The provider sends the first audio about 1 s after the request, while the whole clip takes about as long
+        as it is to say, so playing it as it arrives lets the assistant start speaking several seconds sooner.
+        Provider errors are raised here, before the first byte, so the caller can still answer with an error.
+        """
+        request = self._http.build_request("POST", "/audio/speech", json=self._speech_payload(text, voice, instructions))
+        try:
+            resp = self._http.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            raise AgentError("PROVIDER_UNAVAILABLE", f"text-to-speech: {exc}", retryable=True) from exc
+        if resp.status_code >= 400:
+            try:
+                resp.read()
+            finally:
+                resp.close()
+            _raise_for(resp, "text-to-speech")
+
+        def chunks() -> Iterator[bytes]:
+            try:
+                yield from resp.iter_bytes()
+            except httpx.HTTPError:
+                return  # cut short mid-clip: the listener hears what arrived
+            finally:
+                resp.close()
+
+        return chunks()
 
     def check(self) -> tuple[bool, str]:
         """Cheap credential check (listing models is free). Returns (ok, human-readable reason)."""

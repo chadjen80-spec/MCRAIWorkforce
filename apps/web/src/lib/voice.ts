@@ -246,9 +246,90 @@ function browserSpeak(text: string, lang: string, signal?: AbortSignal): Promise
 // fall back to the browser voice and stop asking for a few minutes.
 let cloudOffUntil = 0;
 
-async function cloudSpeak(text: string, lang: string, signal?: AbortSignal): Promise<boolean> {
-  if (Date.now() < cloudOffUntil || typeof Audio === "undefined") return false;
-  let url: string | null = null;
+// The speech provider only answers once the whole clip is made, and that takes about as long as the clip is to
+// say: a full reply in one request kept Mira silent for seconds. So the reply is spoken in pieces: a short first
+// piece (its audio is back in well under a second), and each next piece is fetched while the one before plays.
+const FIRST_PIECE = 80;
+const PIECE = 260;
+
+/** Splits text into pieces to synthesize one by one: a short first piece, then sentence-sized ones. */
+export function speechChunks(text: string, firstMax = FIRST_PIECE, max = PIECE): string[] {
+  // Pieces break at spaces (Thai separates clauses and sentences with a space, English words too).
+  const words = text.split(/\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = "";
+  const limit = () => (chunks.length === 0 ? firstMax : max);
+  const flush = () => {
+    if (current) chunks.push(current);
+    current = "";
+  };
+  for (let word of words) {
+    if (current && current.length + 1 + word.length > limit()) flush();
+    // A run with no spaces longer than a piece (long Thai text) is cut at the limit.
+    for (let n = limit(); !current && word.length > n; n = limit()) {
+      chunks.push(word.slice(0, n));
+      word = word.slice(n);
+    }
+    if (!word) continue;
+    current = current ? `${current} ${word}` : word;
+    // End the first piece at its first sentence end once it has a few words, so speech starts sooner.
+    if (chunks.length === 0 && current.length >= 20 && /[.!?…]$/.test(current)) flush();
+  }
+  flush();
+  return chunks;
+}
+
+/** One piece of cloud speech, ready to play (possibly still arriving). */
+interface Clip {
+  audio: HTMLAudioElement;
+  url: string;
+}
+
+const STREAM_TYPE = "audio/mpeg";
+function canStream(): boolean {
+  return typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(STREAM_TYPE);
+}
+
+/**
+ * Feed the response into a MediaSource as it arrives, so playback can start on the first bytes. The audio
+ * element ends normally once the stream is done (or cut short).
+ */
+function streamInto(body: ReadableStream<Uint8Array<ArrayBuffer>>): string {
+  const source = new MediaSource();
+  const url = URL.createObjectURL(source);
+  source.addEventListener(
+    "sourceopen",
+    () => {
+      const buffer = source.addSourceBuffer(STREAM_TYPE);
+      const reader = body.getReader();
+      const appended = () => new Promise<void>((resolve) => buffer.addEventListener("updateend", () => resolve(), { once: true }));
+      void (async () => {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value?.byteLength) continue;
+            const wait = appended();
+            buffer.appendBuffer(value);
+            await wait;
+          }
+        } catch {
+          // cancelled or cut short: play what arrived
+        }
+        try {
+          if (source.readyState === "open") source.endOfStream();
+        } catch {
+          // already closed
+        }
+      })();
+    },
+    { once: true },
+  );
+  return url;
+}
+
+/** Ask for one piece of cloud speech. Null when the cloud voice is off, failed or the request was cancelled. */
+async function fetchSpeech(text: string, lang: string, signal?: AbortSignal): Promise<Clip | null> {
   try {
     const res = await fetch("/api/proxy/v1/assistant/speech", {
       method: "POST",
@@ -258,12 +339,24 @@ async function cloudSpeak(text: string, lang: string, signal?: AbortSignal): Pro
     });
     if (!res.ok) {
       if (res.status === 409 || res.status === 402 || res.status === 429) cloudOffUntil = Date.now() + 5 * 60_000;
-      return false;
+      return null;
     }
-    const blob = await res.blob();
-    if (!blob.size || signal?.aborted) return false;
-    url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
+    let url: string;
+    if (res.body && canStream()) {
+      url = streamInto(res.body);
+    } else {
+      const blob = await res.blob(); // no MediaSource for MP3 here (e.g. iOS Safari): wait for the whole clip
+      if (!blob.size) return null;
+      url = URL.createObjectURL(blob);
+    }
+    return { audio: new Audio(url), url };
+  } catch {
+    return null;
+  }
+}
+
+async function playClip({ audio, url }: Clip, signal?: AbortSignal): Promise<boolean> {
+  try {
     await measureLevel(audio);
     await new Promise<void>((resolve, reject) => {
       audio.onended = () => resolve();
@@ -283,8 +376,31 @@ async function cloudSpeak(text: string, lang: string, signal?: AbortSignal): Pro
     return false;
   } finally {
     stopLevel();
-    if (url) URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
   }
+}
+
+/**
+ * Speak with the cloud voice, piece by piece. Returns how many of `chunks` were spoken: fewer than all when the
+ * cloud voice is unavailable or failed part-way, so the caller can say the rest with the browser voice.
+ */
+async function cloudSpeak(chunks: string[], lang: string, signal?: AbortSignal): Promise<number> {
+  if (Date.now() < cloudOffUntil || typeof Audio === "undefined" || !chunks.length) return 0;
+  let next: Promise<Clip | null> = fetchSpeech(chunks[0], lang, signal);
+  for (let i = 0; i < chunks.length; i++) {
+    const clip = await next;
+    if (!clip || signal?.aborted) {
+      if (clip) URL.revokeObjectURL(clip.url);
+      return i;
+    }
+    if (i + 1 < chunks.length) next = fetchSpeech(chunks[i + 1], lang, signal); // made while this one plays
+    if (!(await playClip(clip, signal))) {
+      void next.then((c) => c && URL.revokeObjectURL(c.url));
+      return i;
+    }
+    if (signal?.aborted) return chunks.length;
+  }
+  return chunks.length;
 }
 
 // --- voice loudness, for Mira's mouth ------------------------------------------------------------
@@ -341,7 +457,8 @@ export function speechLevel(): number | null {
 /** Speak text aloud: cloud voice when available, otherwise the browser voice. Resolves when speech ends. */
 export async function speak(text: string, lang: string, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return;
-  if (await cloudSpeak(text, lang, signal)) return;
-  if (signal?.aborted) return;
-  await browserSpeak(text, lang, signal);
+  const chunks = speechChunks(text.slice(0, 2400));
+  const spoken = await cloudSpeak(chunks, lang, signal);
+  if (signal?.aborted || spoken >= chunks.length) return;
+  await browserSpeak(spoken ? chunks.slice(spoken).join(" ") : text, lang, signal);
 }

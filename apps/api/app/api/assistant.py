@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -53,7 +53,8 @@ def speech(body: SpeechRequest, principal: Principal = Depends(get_principal), s
     if committed_this_month(session, org.id) + cost > org.monthly_budget_usd:
         raise AppError(402, "BUDGET_EXCEEDED", "The organization's monthly budget is exhausted")
     try:
-        audio = make_openai(cfg).synthesize_speech(
+        # Streamed: the dashboard starts playing on the first bytes instead of waiting for the whole clip.
+        audio = make_openai(cfg).stream_speech(
             text, voice=settings.assistant_tts_voice, instructions=VOICE_STYLE[body.language]
         )
     except AgentError as exc:
@@ -61,4 +62,4 @@ def speech(body: SpeechRequest, principal: Principal = Depends(get_principal), s
     session.add(UsageEvent(organization_id=org.id, agent="assistant", provider="openai", operation="tts",
                            units={"characters": len(text)}, cost_usd=cost))
     session.commit()
-    return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+    return StreamingResponse(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
