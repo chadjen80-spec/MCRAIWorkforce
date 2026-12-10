@@ -26,6 +26,7 @@ import {
 import { LIVE_STATUSES, fetchOpsSnapshot } from "@/lib/opsSnapshot";
 import type { ItemList, Task } from "@/lib/types";
 import { useApi } from "@/lib/useApi";
+import { useFullScreen } from "@/lib/useFullScreen";
 import { OfficeScene, STATUS_COLORS, type SceneAgent, type ScenePick } from "./OfficeScene";
 
 const POLL_MS = 8000;
@@ -137,6 +138,8 @@ function Office() {
   const onFailed = useCallback(() => setSceneFailed(true), []);
 
   const selectedAgent = agents.find((a) => a.id === selected) ?? null;
+  // Full screen: the office (scene and side panel) fills the screen; Esc or the button leaves it.
+  const { ref: fullRef, fullScreen, windowFull, toggle: toggleFullScreen } = useFullScreen<HTMLDivElement>();
 
   if (ops.error && !ops.data) return <ErrorState error={ops.error} onRetry={ops.reload} />;
 
@@ -145,9 +148,26 @@ function Office() {
       <PageHeader title={t("office.title")} subtitle={t("office.subtitle")} />
       {ops.error && <RefreshError error={ops.error} onRetry={ops.reload} />}
       {followedId && <MeetingFollower key={followedId} id={followedId} onChange={setLive} />}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
-        <Card className="overflow-hidden p-0">
-          <div className="relative h-[min(68vh,40rem)] min-h-[22rem]">
+      <div
+        ref={fullRef}
+        className={cx(
+          fullScreen && "flex h-full flex-col overflow-y-auto bg-bg p-3 sm:p-4",
+          windowFull && "fixed inset-0 z-[60]",
+        )}
+      >
+      <div
+        className={cx(
+          "grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]",
+          fullScreen && "lg:min-h-0 lg:flex-1 lg:grid-rows-[minmax(0,1fr)]",
+        )}
+      >
+        <Card className={cx("overflow-hidden p-0", fullScreen && "flex flex-col")}>
+          <div
+            className={cx(
+              "relative min-h-[22rem]",
+              fullScreen ? "h-[80vh] lg:h-auto lg:min-h-0 lg:flex-1" : "h-[min(68vh,40rem)]",
+            )}
+          >
             {sceneFailed ? (
               <div className="flex h-full items-center justify-center p-6 text-center text-sm text-dim">{t("office.noWebgl")}</div>
             ) : ops.loading ? (
@@ -163,10 +183,22 @@ function Office() {
               />
             )}
             <Legend />
+            <button
+              type="button"
+              onClick={() => void toggleFullScreen()}
+              aria-pressed={fullScreen}
+              aria-label={fullScreen ? t("office.exitFullscreen") : t("office.fullscreen")}
+              title={fullScreen ? t("office.exitFullscreen") : t("office.fullscreen")}
+              className="absolute top-3 right-3 flex size-9 items-center justify-center rounded-full bg-surface/85 text-ink shadow-sm backdrop-blur transition hover:bg-raised focus-visible:outline-2 focus-visible:outline-cyan"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                {fullScreen ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /> : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
+              </svg>
+            </button>
           </div>
           <p className="border-t border-line px-4 py-2 text-xs text-dim">{t("office.hint")}</p>
         </Card>
-        <aside className="space-y-4" aria-label={t("office.panel")}>
+        <aside className={cx("space-y-4", fullScreen && "lg:min-h-0 lg:overflow-y-auto")} aria-label={t("office.panel")}>
           {selectedAgent ? (
             <AgentPanel agent={selectedAgent} name={text(selectedAgent.name)} role={text(selectedAgent.role)} status={statusLabel(selectedAgent)} jobs={ops.data?.jobs ?? []} onClose={() => setSelected(null)} />
           ) : meetingRunning ? (
@@ -182,6 +214,7 @@ function Office() {
           )}
           <RoomList rooms={rooms.map((r) => ({ id: r.id, label: t(r.label), href: r.href }))} agents={agents} text={text} statusLabel={statusLabel} onSelect={setSelected} selected={selected} />
         </aside>
+      </div>
       </div>
     </>
   );

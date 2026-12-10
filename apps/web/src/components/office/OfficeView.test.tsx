@@ -106,4 +106,27 @@ describe("OfficeView", () => {
     expect(await screen.findByText(th["office.currentWork"])).toBeTruthy();
     expect(screen.getByText("ทำโปสเตอร์ลดราคา").closest("a")!.getAttribute("href")).toBe("/jobs/j1");
   });
+
+  it("goes full screen with the button (filling the window where the browser has no full screen) and leaves with Esc", async () => {
+    server();
+    render(
+      <I18nProvider>
+        <OfficeView />
+      </I18nProvider>,
+    );
+    const scene = await screen.findByTestId("scene");
+    const office = scene.closest("[class*='grid']")!.parentElement!;
+    expect(office.className).not.toContain("fixed");
+
+    fireEvent.click(screen.getByRole("button", { name: th["office.fullscreen"] }));
+    const exit = await screen.findByRole("button", { name: th["office.exitFullscreen"] });
+    expect(exit.getAttribute("aria-pressed")).toBe("true");
+    expect(office.className).toContain("fixed");
+    expect(within(office).getByTestId("scene")).toBeTruthy(); // the scene and the side panel stay inside
+    expect(within(office).getByText(th["office.rooms"])).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(await screen.findByRole("button", { name: th["office.fullscreen"] })).toBeTruthy();
+    expect(office.className).not.toContain("fixed");
+  });
 });
